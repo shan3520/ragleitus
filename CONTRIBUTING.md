@@ -35,10 +35,14 @@ Every change ships with its tests, in `tests/`, mirroring the path of what it
 tests. `app/services/provider_key.py` is tested by
 `tests/services/test_provider_key.py`.
 
-Tests must pass with **no external services running**. Docker is not installed
-on the machine that builds this repo, so a test that needs PostgreSQL, Qdrant or
-Redis to be up cannot be verified and will be rejected. Use SQLite in-memory,
-fakes, or mocked HTTP.
+Tests must pass with **no external services running**. A plain `pytest` must
+not need PostgreSQL, Qdrant or Redis to be up. Use SQLite in-memory, fakes, or
+mocked HTTP. The PostgreSQL cases in `tests/postgres.py` are the exception:
+they run only when `TEST_POSTGRES_URL` is set, as it is in CI.
+
+Every pull request runs CI (`.github/workflows/ci.yml`): the backend tests,
+the web app's checks and build, the end-to-end tests and the Docker builds.
+A pull request is merged only when CI is green.
 
 The one exception is `tests/live`, which checks the provider adapters against
 the real services. Those tests are marked `live`, are left out of a plain

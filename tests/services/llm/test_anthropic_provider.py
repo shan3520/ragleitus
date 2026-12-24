@@ -55,7 +55,9 @@ def test_stream_request_shape_and_usage():
     result = asyncio.run(complete(_provider(handler), messages, "claude-opus-5-5", 2048))
 
     assert seen["path"] == "/v1/messages"
-    assert seen["headers"]["x-api-key"] == "sk-ant-secret"
+    # Older SDKs send the key as x-api-key, newer ones as a bearer token.
+    headers = seen["headers"]
+    assert "sk-ant-secret" in (headers.get("x-api-key"), headers.get("authorization", "").removeprefix("Bearer "))
     assert "anthropic-version" in seen["headers"]
     assert seen["body"]["system"] == "Cite sources."
     assert seen["body"]["messages"] == [{"role": "user", "content": "Question?"}]

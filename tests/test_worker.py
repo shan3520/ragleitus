@@ -17,7 +17,8 @@ def test_uploads_are_indexed_through_the_celery_task(monkeypatch):
         return original(document_id)
 
     monkeypatch.setattr(ingestion.settings, "task_queue", "celery")
-    monkeypatch.setattr(celery_app.conf, "task_always_eager", True)
+    # The configuration loads on first read, so set it as a key, not an attribute.
+    monkeypatch.setitem(celery_app.conf, "task_always_eager", True)
     monkeypatch.setattr(index_document_task, "run", recording_run)
 
     client = TestClient(app)

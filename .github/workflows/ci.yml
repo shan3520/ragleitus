@@ -98,7 +98,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: pip install -e .
+      # The suite scores an answer with DeepEval, so the API needs that extra.
+      - run: pip install -e ".[deepeval]"
       - name: Start the API
         run: |
           alembic upgrade head

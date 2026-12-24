@@ -1,5 +1,7 @@
 # ragleitus
 
+[![CI](https://github.com/shan3520/ragleitus/actions/workflows/ci.yml/badge.svg)](https://github.com/shan3520/ragleitus/actions/workflows/ci.yml)
+
 A workspace for Retrieval-Augmented Generation. Upload documents, chat with them
 using the LLM provider of your choice (bring your own key), get answers with
 page-level citations, and measure latency, token usage, cost and answer quality.
@@ -472,6 +474,16 @@ The tests need no external services and no network. They use SQLite, an
 in-process Qdrant, a fake embedder and mocked HTTP. `tests/conftest.py` blocks
 outbound connections, so a test that tries to reach a real provider fails.
 
+[CI](.github/workflows/ci.yml) runs on every pull request and every push to
+`main`:
+- these tests on Python 3.11 and 3.12, with a PostgreSQL service;
+- the web app's lint, typecheck, unit tests and build;
+- the end-to-end tests below;
+- a build of both Docker images, a check of the compose file, and a check of
+  the alert rules.
+
+The live tests need real keys, so CI does not run them.
+
 A few tests also run against a real PostgreSQL when `TEST_POSTGRES_URL` points
 at a database they may wipe; without it they are skipped:
 
@@ -533,12 +545,14 @@ The end-to-end tests drive a real browser through sign-up, adding a key,
 uploading the samples, a cited answer, evaluation, telemetry and a password
 change. They use a stub OpenAI-compatible LLM (`frontend/e2e/stub-llm.mjs`, key
 `stub-key`), so no real key is needed. Start the API with the fake embedder and
-private provider URLs allowed (the stub runs on localhost), then build and run
+private provider URLs allowed (the stub runs on localhost) and a higher rate
+limit (the browser makes more than 60 requests a minute), then build and run
 the suite:
 
 ```bash
 # terminal 1, repository root
-EMBEDDING_BACKEND=fake ALLOW_PRIVATE_PROVIDER_URLS=true uvicorn app.main:app --no-proxy-headers
+EMBEDDING_BACKEND=fake ALLOW_PRIVATE_PROVIDER_URLS=true RATE_LIMIT_PER_MINUTE=6000 RATE_LIMIT_BURST=6000 \
+  uvicorn app.main:app --no-proxy-headers
 
 # terminal 2
 cd frontend

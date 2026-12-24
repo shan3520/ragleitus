@@ -1,0 +1,161 @@
+# The checks every change must pass: the backend tests (SQLite and
+# PostgreSQL), the web app's lint, types, unit tests and build, the end-to-end
+# browser tests, and the Docker images. The live provider tests (tests/live)
+# need real keys and are not run here; see "Live tests" in the README.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    name: backend (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # The PostgreSQL cases (tests/postgres.py) run against this database.
+      TEST_POSTGRES_URL: postgresql+psycopg://postgres:pw@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # A throwaway API for the browser tests, set up as "Frontend" in the
+      # README describes. The secrets are made up for this run only.
+      JWT_SECRET: ci-only-jwt-secret-not-used-anywhere-else-0123456789
+      PROVIDER_KEY_SECRET: ci-only-provider-key-secret-0123456789
+      DATABASE_URL: sqlite:///./e2e.db
+      VECTOR_STORE_URL: ./e2e-qdrant
+      EMBEDDING_BACKEND: fake
+      RERANK_BACKEND: fake
+      ALLOW_PRIVATE_PROVIDER_URLS: "true"
+      # The browser makes more than the default 60 requests a minute.
+      RATE_LIMIT_PER_MINUTE: "6000"
+      RATE_LIMIT_BURST: "6000"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # The suite scores an answer with DeepEval, so the API needs that extra.
+      - run: pip install -e ".[deepeval]"
+      - name: Start the API
+        run: |
+          alembic upgrade head
+          nohup uvicorn app.main:app --no-proxy-headers --port 8000 > api.log 2>&1 &
+          for _ in $(seq 60); do
+            curl -sf http://localhost:8000/health > /dev/null && exit 0
+            sleep 1
+          done
+          cat api.log
+          exit 1
+      - name: Build the web app
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run build
+      - name: Run the end-to-end tests
+        working-directory: frontend
+        run: npm run e2e
+      - name: Keep the traces and the API log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-results
+          path: |
+            frontend/test-results/
+            api.log
+          retention-days: 7
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the compose file
+        run: |
+          printf 'JWT_SECRET=x\nPROVIDER_KEY_SECRET=x\nPOSTGRES_PASSWORD=x\n' > .env
+          docker compose config -q
+          docker compose --profile observability config -q
+      - name: Check the alert rules
+        run: |
+          image=$(docker compose --profile observability config --images | grep '^prom/prometheus:')
+          docker run --rm -v "$PWD/docker/prometheus:/rules:ro" --entrypoint promtool "$image" \
+            check rules /rules/alerts.yml
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the API image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+      - name: Build the web image
+        uses: docker/build-push-action@v7
+        with:
+          context: frontend
+          push: false
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
